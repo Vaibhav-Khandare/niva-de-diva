@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
+import requests
 
 from core.models import HistoricalCase
 
@@ -27,6 +28,7 @@ class _Index:
 
 
 _CACHE: dict[str, _Index] = {}
+_FALLBACK: dict[tuple, _Index] = {}
 
 
 def _load_index(model: str) -> _Index | None:
@@ -46,6 +48,17 @@ def _load_index(model: str) -> _Index | None:
 
 def clear_cache() -> None:
     _CACHE.clear()
+    _FALLBACK.clear()
+
+
+def _local_fallback_index(emb: LocalHashEmbedder) -> _Index:
+    """In-memory local index for when the remote embedder is down. Stored vectors are left untouched."""
+    key = (emb.name, HistoricalCase.objects.count())
+    if key not in _FALLBACK:
+        rows = list(HistoricalCase.objects.values_list("grievance_id", "complaint_text"))
+        matrix = np.asarray(emb.embed_many([t for _, t in rows]), dtype=np.float32)
+        _FALLBACK[key] = _Index(emb.name, [i for i, _ in rows], matrix, key)
+    return _FALLBACK[key]
 
 
 def active_embedder_and_index():
@@ -95,7 +108,14 @@ def _case_dict(case: HistoricalCase, similarity: float) -> dict:
 
 def search(query_text: str, k: int = 5, exclude_ids: set[str] | None = None) -> list[dict]:
     emb, idx = active_embedder_and_index()
-    q = np.asarray(emb.embed(query_text), dtype=np.float32)
+    try:
+        vector = emb.embed(query_text)
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        log.warning("query embedding failed (%s); searching with the local embedder", type(exc).__name__)
+        emb = LocalHashEmbedder()
+        idx = _local_fallback_index(emb)
+        vector = emb.embed(query_text)
+    q = np.asarray(vector, dtype=np.float32)
     sims = idx.matrix @ q
     order = np.argsort(-sims)
     picked: list[tuple[str, float]] = []

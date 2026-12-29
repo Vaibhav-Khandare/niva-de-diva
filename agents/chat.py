@@ -19,6 +19,7 @@ from grievances.models import ChatSession, Grievance, PolicyViolation, Status
 from . import photos, actions, intake, messages, orchestrator, places
 from . import timeline as tl
 from core import i18n
+from .lexicon import detect_sensitive_indicators
 from .text import detect_language
 from .tracing import Tracer
 
@@ -109,7 +110,11 @@ def handle_message(session: ChatSession, text: str, lang_hint: str | None = None
         return {"session_id": str(session.session_id), "state": session.state, "language": lang, "messages": out}
 
     if session.state == "awaiting_confirm" and text.lower() in YES:
-        return confirm(session, {}, {})
+        # A typed or spoken "yes" carries no account, consent or location, so it never files: show the draft and its Confirm button again.
+        out.append(_bot(session, messages.chat("draft_ready", session.language)))
+        session.save()
+        return {"session_id": str(session.session_id), "state": session.state, "language": session.language, "messages": out,
+                "draft": draft_view(session.draft, session.language)}
     if session.state == "awaiting_confirm" and text.lower() in NO:
         session.state = "collecting"
         out.append(_bot(session, messages.chat("edit_again", session.language)))
@@ -176,6 +181,11 @@ def confirm(session: ChatSession, edits: dict, contact: dict, citizen=None, geo:
         draft["urgency"] = edits["urgency"]
     if edits.get("description"):
         draft["description"] = edits["description"].strip()[:1200]
+        # the safety scan must also see what the citizen added while editing; signals are only ever added, never removed
+        found = set(draft.get("sensitive_indicators") or []) | set(detect_sensitive_indicators(draft["description"]))
+        draft["sensitive_indicators"] = sorted(found)
+        if found & intake.CRITICAL_INDICATORS:
+            draft["urgency"] = "CRITICAL"
     if len((draft.get("description") or "").strip()) < 10:
         raise ValueError("The description is too short.")
     corrected = draft.get("category_id") != original_category
