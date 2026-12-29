@@ -147,6 +147,7 @@ def run_checks(now=None) -> dict:
     """Idempotent sweep: refresh risk on every open case, alert before breach, escalate after breach."""
     now = now or timezone.now()
     out = {"checked": 0, "alerts": 0, "escalations": 0}
+    out["redelivered"] = actions.retry_failed_work_orders()
     coord = coordination_department()
     backlog = backlog_map()
     for g in Grievance.objects.filter(status__in=OPEN_STATUSES).select_related("category", "department", "group"):

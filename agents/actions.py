@@ -13,14 +13,17 @@ from datetime import timedelta
 
 import requests
 from django.conf import settings
+from django.db import DatabaseError
 from django.utils import timezone
 
 from core.models import Department
 from grievances.models import AuditLog, Grievance, GrievanceEvent, Notification, PolicyViolation, Status, WorkOrder
 
-from . import channels, messages
+from . import channels, forecast, messages, receiver
 
 log = logging.getLogger(__name__)
+
+MAX_DELIVERY_ATTEMPTS = 5
 
 
 def audit(*, action: str, target: str = "", actor: str = "AI_SYSTEM", actor_name: str = "", agent: str = "", model: str = "",
@@ -90,6 +93,13 @@ def create_work_order(g: Grievance, kind: str = "ROUTING", *, trace_id: str = ""
         payload["incident_code"] = g.group.code
     if note:
         payload["reason"] = note
+    if kind in {"ROUTING", "LINKED_REPORT"}:
+        payload["likely_to_recur"] = forecast.apply(g)
+        payload["recurrence_history_months"] = g.recurrence_history_months
+        if g.likely_to_recur:
+            audit(action="recurrence_forecast", target=g.reference_no, agent="PredictionAgent", tool="forecast.apply", trace_id=trace_id,
+                  reasoning=f"Likely to recur: reports of this category in {g.taluka} in {g.recurrence_history_months} separate months of the last year",
+                  payload={"months": g.recurrence_history_months, "live_recurrence": g.recurrence_count})
     wo = WorkOrder.objects.create(grievance=g, department=dept, kind=kind, mock_webhook_id=dept.mock_webhook_id, payload=payload)
     dispatch_webhook(wo)
     add_event(g, "AI_SYSTEM", "work_order", f"{kind} work-order {wo.status} to {dept.mock_webhook_id}")
@@ -100,17 +110,37 @@ def create_work_order(g: Grievance, kind: str = "ROUTING", *, trace_id: str = ""
 
 
 def dispatch_webhook(wo: WorkOrder) -> None:
+    """Deliver one work order and record the outcome. Every attempt carries the same event key, so a repeat is harmless."""
+    key = f"{wo.grievance.reference_no}:{wo.pk}"
+    body = {**wo.payload, "mock_webhook_id": wo.mock_webhook_id, "event_key": key}
     url = settings.NIVARAN["WEBHOOK_URL"]
-    if not url:
-        wo.status, wo.response = "MOCK_DISPATCHED", "recorded locally (no NIVARAN_WEBHOOK_URL configured)"
-    else:
-        try:
-            resp = requests.post(url, json={**wo.payload, "mock_webhook_id": wo.mock_webhook_id}, timeout=6)
+    try:
+        if not url:
+            wo.status, wo.response = "MOCK_DISPATCHED", f"mock receiver receipt {receiver.receive(key, body)}"
+        else:
+            resp = requests.post(url, json=body, headers={"Idempotency-Key": key}, timeout=6)
             wo.status = "DISPATCHED" if resp.status_code < 300 else "FAILED"
             wo.response = f"HTTP {resp.status_code}"
-        except requests.RequestException as exc:
-            wo.status, wo.response = "FAILED", str(exc)[:200]
+    except (requests.RequestException, DatabaseError) as exc:
+        log.warning("work order %s not delivered (%s)", key, type(exc).__name__)
+        wo.status, wo.response = "FAILED", str(exc)[:200]
+    wo.payload = {**wo.payload, "event_key": key, "delivery_attempts": wo.payload.get("delivery_attempts", 0) + 1}
     wo.save()
+
+
+def retry_failed_work_orders(limit: int = 20) -> int:
+    """Send failed work orders again, up to MAX_DELIVERY_ATTEMPTS each. Returns how many were delivered this time."""
+    delivered = 0
+    failed = WorkOrder.objects.filter(status="FAILED").select_related("grievance").order_by("created_at")
+    pending = [w for w in failed if w.payload.get("delivery_attempts", 0) < MAX_DELIVERY_ATTEMPTS]
+    for wo in pending[:limit]:
+        dispatch_webhook(wo)
+        if wo.status != "FAILED":
+            delivered += 1
+            add_event(wo.grievance, "AI_SYSTEM", "work_order", f"{wo.kind} work-order delivered on retry to {wo.mock_webhook_id}")
+        audit(action="retry_work_order", target=wo.grievance.reference_no, agent="ActionAgent", tool="webhook.dispatch",
+              reasoning=f"Attempt {wo.payload['delivery_attempts']}: {wo.status}", payload={"work_order_id": wo.pk, "status": wo.status})
+    return delivered
 
 
 def absolute_url(path: str) -> str:

@@ -51,3 +51,14 @@ class SpanRecord(models.Model):
         if self.ended_at:
             return int((self.ended_at - self.started_at).total_seconds() * 1000)
         return None
+
+
+class MockReceipt(models.Model):
+    """What the built-in mock department receiver has stored: one row per work-order event, however often it is sent."""
+    event_key = models.CharField(max_length=60, unique=True)
+    payload = models.JSONField(default=dict)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def receipt_no(self) -> str:
+        return f"RCPT-{self.pk:06d}"
