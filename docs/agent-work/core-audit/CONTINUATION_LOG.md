@@ -27,3 +27,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe manage.py load_seed_data
 .\.venv\Scripts\python.exe manage.py runserver
 ```
+
+## 2026-12-30, session 2 (takeover)
+
+- **PR #1 CI:** head `a237d9f` passed `browser` in the push run and failed it in the PR run (step "End-to-end flows"). Job log not readable from this session.
+- **Local:** `scripts/e2e.py` passed 4 times (once under CPU load), axe scan 0 violations, pytest and ruff passed. Cause of the CI failure is unconfirmed; likely intermittent.
