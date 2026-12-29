@@ -69,9 +69,11 @@ def find_match(g: Grievance):
     mine = np.asarray(g.embedding, dtype=np.float32)
     best, best_sim = None, 0.0
     for c in candidates:
-        if not c.embedding or not same_place(g, c):
+        # inside an incident, compare with its first report, so that a chain of near matches cannot drift away from it
+        anchor = (c.group.members.order_by("created_at", "pk").first() if c.group_id else c) or c
+        if not anchor.embedding or not same_place(g, anchor):
             continue
-        sim = float(np.dot(mine, np.asarray(c.embedding, dtype=np.float32)))
+        sim = float(np.dot(mine, np.asarray(anchor.embedding, dtype=np.float32)))
         if sim > best_sim:
             best, best_sim = c, sim
     if best is not None and best_sim >= _threshold(g.embedding_model):
@@ -135,8 +137,8 @@ def _merge(source: IncidentGroup, target: IncidentGroup) -> None:
     """Two simultaneous reports can each have started a group for the same incident; fold the younger into the older."""
     for m in list(source.members.all()):
         m.group = target
-        m.duplicate_note = m.duplicate_note.replace(source.code, target.code)
-        m.save(update_fields=["group", "duplicate_note"])
+        m.save(update_fields=["group"])
+        actions.add_event(m, "AI_SYSTEM", "merged", f"Same incident recorded twice at the same moment; {source.code} merged into {target.code}")
     actions.audit(action="incident_merge", target=target.code, agent="GroupingAgent", tool="grouping.merge", confidence=None,
                   reasoning=f"{source.code} and {target.code} were started by reports filed at the same moment about one incident; merged into {target.code}.")
     source.delete()

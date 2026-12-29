@@ -1,7 +1,7 @@
 """Conversational intake: a small state machine around the Intake Agent.
 
 collecting  -> user describes the problem (any of Marathi / Hindi / English, text or voice transcript);
-               the agent may ask for a missing taluka, then shows a structured draft
+               the agent may ask for a missing taluka, then shows a structured draft and asks for a missing village or ward
 awaiting_confirm -> citizen edits / confirms the draft (the confirmation gate)
 submitted   -> grievance exists; the chat can still answer "status of NVR-2026-000123"
 """
@@ -27,6 +27,18 @@ REF_RE = re.compile(r"NVR-\d{4}-\d{6}-[A-Z0-9]{4}", re.I)
 YES = {"yes", "y", "ok", "okay", "confirm", "submit", "haan", "ha", "हाँ", "हां", "हो", "होय", "ठीक", "पुष्टि", "निश्चित"}
 NO = {"no", "n", "edit", "change", "nahi", "नहीं", "नाही", "बदल"}
 URGENCY = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+EXTRA = {
+    "ask_locality": {
+        "en": "Which village, ward or landmark is it? Type just the name, or fill it in on the draft.",
+        "hi": "यह किस गाँव, वार्ड या पहचान की जगह के पास है? केवल नाम लिखें, या ड्राफ़्ट में भरें।",
+        "mr": "हे कोणत्या गावात, वॉर्डात किंवा खुणेजवळ आहे? फक्त नाव लिहा, किंवा मसुद्यात भरा.",
+    },
+    "danger_now": {
+        "en": "If anyone is in danger right now, call 112. If you are thinking of harming yourself, you can also call Tele-MANAS on 14416. Nothing is filed until you press Confirm.",
+        "hi": "यदि अभी किसी को खतरा है, तो 112 पर कॉल करें। यदि आपके मन में खुद को नुकसान पहुँचाने के विचार हैं, तो Tele-MANAS 14416 पर भी कॉल कर सकते हैं। Confirm दबाने तक शिकायत दर्ज नहीं होती।",
+        "mr": "आत्ता कोणाला धोका असल्यास 112 वर कॉल करा. स्वतःला इजा करण्याचे विचार येत असल्यास Tele-MANAS 14416 वरही कॉल करू शकता. Confirm दाबेपर्यंत तक्रार नोंदवली जात नाही.",
+    },
+}
 
 
 def new_session(lang: str = "en") -> ChatSession:
@@ -123,14 +135,33 @@ def handle_message(session: ChatSession, text: str, lang_hint: str | None = None
     if session.state == "submitted":  # a new complaint starts a fresh collection
         session.state, session.collected_text, session.asked, session.draft, session.grievance = "collecting", "", 0, {}, None
 
+    previous = session.draft or {}
+    # a short reply to "which village or ward?" fills that field instead of being analysed as a new complaint
+    if (session.state == "awaiting_confirm" and previous.get("asked_locality") and not previous.get("locality")
+            and len(text.split()) <= 5 and not detect_sensitive_indicators(text)):
+        session.draft = {**previous, "locality": text[:80], "missing_details": [m for m in previous.get("missing_details", []) if m != "locality"]}
+        out.append(_bot(session, messages.chat("draft_ready", session.language)))
+        session.save()
+        return {"session_id": str(session.session_id), "state": session.state, "language": session.language, "messages": out,
+                "draft": draft_view(session.draft, session.language)}
+
     session.collected_text = f"{session.collected_text}\n{text}".strip()
     lang = lang or detect_language(session.collected_text)
     session.language = lang
+
+    # immediate danger: say so at once, without waiting for the draft to be confirmed
+    danger = sorted(set(detect_sensitive_indicators(text)) & intake.CRITICAL_INDICATORS)
+    if danger:
+        out.append(_bot(session, messages.t(EXTRA, "danger_now", lang)))
+        actions.audit(action="danger_notice_shown", target=str(session.session_id), agent="SafetyGate",
+                      reasoning="Emergency numbers shown before confirmation", payload={"indicators": danger})
 
     tr = Tracer("intake_conversation", session_id=str(session.session_id), input={"text": session.collected_text, "language": lang})
     draft = intake.analyze(session.collected_text, lang, tracer=tr)
     d = draft.as_dict()
     d["language"] = lang if draft.method == "rules" else d["language"]
+    if previous.get("locality") and not d.get("locality"):
+        d["locality"] = previous["locality"]
 
     if "description" in draft.missing_details and session.asked < 2:
         session.asked += 1
@@ -147,6 +178,10 @@ def handle_message(session: ChatSession, text: str, lang_hint: str | None = None
         view = draft_view(d, lang)
         if view["sensitive_hint"]:
             out.append(_bot(session, messages.chat("sensitive_notice", lang)))
+        if d.get("taluka") and not d.get("locality") and not previous.get("asked_locality"):
+            d["asked_locality"] = True
+            session.draft = d
+            out.append(_bot(session, messages.t(EXTRA, "ask_locality", lang)))
     tr.protect = draft_view(d, lang)["sensitive_hint"]
     tr.finish(output={"state": session.state, "category_id": draft.category_id, "confidence": draft.confidence})
     session.save()
@@ -189,6 +224,9 @@ def confirm(session: ChatSession, edits: dict, contact: dict, citizen=None, geo:
     if len((draft.get("description") or "").strip()) < 10:
         raise ValueError("The description is too short.")
     corrected = draft.get("category_id") != original_category
+    # a citizen may correct the category, but that alone never lifts the protection of a sensitive one: a person decides
+    if corrected and Category.objects.filter(category_id=original_category, sensitive=True).exists():
+        draft["sensitive_indicators"] = sorted(set(draft.get("sensitive_indicators") or []) | {"model_flagged_sensitive"})
     g = orchestrator.create_grievance(
         draft, contact=contact, channel="web_chat", citizen_corrected=corrected,
         original_text=session.collected_text, conversation_trace_id=str(session.session_id), citizen=citizen, session_id=str(session.session_id), geo=geo)
