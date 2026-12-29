@@ -137,8 +137,8 @@ def _merge(source: IncidentGroup, target: IncidentGroup) -> None:
     """Two simultaneous reports can each have started a group for the same incident; fold the younger into the older."""
     for m in list(source.members.all()):
         m.group = target
-        m.save(update_fields=["group"])
-        actions.add_event(m, "AI_SYSTEM", "merged", f"Same incident recorded twice at the same moment; {source.code} merged into {target.code}")
+        m.duplicate_note = m.duplicate_note.replace(source.code, target.code)
+        m.save(update_fields=["group", "duplicate_note"])
     actions.audit(action="incident_merge", target=target.code, agent="GroupingAgent", tool="grouping.merge", confidence=None,
                   reasoning=f"{source.code} and {target.code} were started by reports filed at the same moment about one incident; merged into {target.code}.")
     source.delete()
