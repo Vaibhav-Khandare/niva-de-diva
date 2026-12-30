@@ -71,7 +71,8 @@ def find_match(g: Grievance):
     for c in candidates:
         # inside an incident, compare with its first report, so that a chain of near matches cannot drift away from it
         anchor = (c.group.members.order_by("created_at", "pk").first() if c.group_id else c) or c
-        if not anchor.embedding or not same_place(g, anchor):
+        # vectors from different embedding models cannot be compared
+        if not anchor.embedding or anchor.embedding_model != g.embedding_model or not same_place(g, anchor):
             continue
         sim = float(np.dot(mine, np.asarray(anchor.embedding, dtype=np.float32)))
         if sim > best_sim:
