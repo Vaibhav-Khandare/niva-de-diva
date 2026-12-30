@@ -41,7 +41,8 @@ def detect_language(text: str) -> str:
     if DEVANAGARI.search(norm):
         return "mr" if mr > hi else "hi"
     # Romanised Hindi / Marathi ("Hinglish"): only trust strong markers.
-    roman_mr = len(tokens & {"aahe", "ahe", "aahet", "aamhi", "aamchya", "amchya", "majhya", "gelya", "zale", "zali"})
+    roman_mr = len(tokens & {"aahe", "ahe", "aahet", "aamhi", "aamchya", "amchya", "majhya", "gelya", "zale", "zali",
+                             "zala", "jhala", "madhe", "javal", "pasun", "paasun", "futla", "phutla", "tutla"})
     roman_hi = len(tokens & {"hai", "hain", "nahin", "mera", "hamare", "raha", "rahi", "kripya", "karen"})
     if roman_mr > roman_hi and roman_mr >= 1:
         return "mr"
