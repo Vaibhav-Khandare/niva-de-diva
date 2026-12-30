@@ -14,6 +14,7 @@ from datetime import timedelta
 import requests
 from django.conf import settings
 from django.db import DatabaseError
+from django.db.models import Q
 from django.utils import timezone
 
 from core.models import Department
@@ -129,9 +130,11 @@ def dispatch_webhook(wo: WorkOrder) -> None:
 
 
 def retry_failed_work_orders(limit: int = 20) -> int:
-    """Send failed work orders again, up to MAX_DELIVERY_ATTEMPTS each. Returns how many were delivered this time."""
+    """Send failed or never-sent work orders, up to MAX_DELIVERY_ATTEMPTS each. Returns how many were delivered this time."""
     delivered = 0
-    failed = WorkOrder.objects.filter(status="FAILED").select_related("grievance").order_by("created_at")
+    # still QUEUED after a minute: it was recorded, but the process stopped before sending it
+    stuck = Q(status="QUEUED", created_at__lt=timezone.now() - timedelta(minutes=1))
+    failed = WorkOrder.objects.filter(Q(status="FAILED") | stuck).select_related("grievance").order_by("created_at")
     pending = [w for w in failed if w.payload.get("delivery_attempts", 0) < MAX_DELIVERY_ATTEMPTS]
     for wo in pending[:limit]:
         dispatch_webhook(wo)
