@@ -27,6 +27,9 @@ REF_RE = re.compile(r"NVR-\d{4}-\d{6}-[A-Z0-9]{4}", re.I)
 YES = {"yes", "y", "ok", "okay", "confirm", "submit", "haan", "ha", "हाँ", "हां", "हो", "होय", "ठीक", "पुष्टि", "निश्चित"}
 NO = {"no", "n", "edit", "change", "nahi", "नहीं", "नाही", "बदल"}
 URGENCY = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+# replies to "which village or ward?" that are not a place name
+NO_PLACE = re.compile(r"\b(cancel|skip)\b|(don'?t|do not) know|not sure|no idea|माहीत नाही|नाही माहीत|माहित नाही|पता नहीं|मालूम नहीं|रद्द", re.I)
+MORE_DETAIL = re.compile(r"\b(since|not|broken|working|leaking|yesterday|today|days?|weeks?)\b|पासून|नहीं|नाही|खराब|बंद|तुटल|टूट", re.I)
 EXTRA = {
     "ask_locality": {
         "en": "Which village, ward or landmark is it? Type just the name, or fill it in on the draft.",
@@ -138,8 +141,9 @@ def handle_message(session: ChatSession, text: str, lang_hint: str | None = None
     previous = session.draft or {}
     # a short reply to "which village or ward?" fills that field instead of being analysed as a new complaint
     if (session.state == "awaiting_confirm" and previous.get("asked_locality") and not previous.get("locality")
-            and len(text.split()) <= 5 and not detect_sensitive_indicators(text)):
-        session.draft = {**previous, "locality": text[:80], "missing_details": [m for m in previous.get("missing_details", []) if m != "locality"]}
+            and (NO_PLACE.search(text) or (len(text.split()) <= 5 and not MORE_DETAIL.search(text) and not detect_sensitive_indicators(text)))):
+        if not NO_PLACE.search(text):
+            session.draft = {**previous, "locality": text[:80], "missing_details": [m for m in previous.get("missing_details", []) if m != "locality"]}
         out.append(_bot(session, messages.chat("draft_ready", session.language)))
         session.save()
         return {"session_id": str(session.session_id), "state": session.state, "language": session.language, "messages": out,
@@ -193,9 +197,7 @@ def handle_message(session: ChatSession, text: str, lang_hint: str | None = None
 
 def confirm(session: ChatSession, edits: dict, contact: dict, citizen=None, geo: dict | None = None) -> dict:
     if session.state == "submitted" and session.grievance_id:
-        g = session.grievance
-        return {"session_id": str(session.session_id), "state": "submitted", "language": g.language, "messages": [],
-                "tracking": tracking_view(g)}
+        return _already_filed(session)
     if not session.draft:
         raise ValueError("There is no draft to confirm yet. Describe the problem first.")
     draft = dict(session.draft)
@@ -227,10 +229,22 @@ def confirm(session: ChatSession, edits: dict, contact: dict, citizen=None, geo:
     # a citizen may correct the category, but that alone never lifts the protection of a sensitive one: a person decides
     if corrected and Category.objects.filter(category_id=original_category, sensitive=True).exists():
         draft["sensitive_indicators"] = sorted(set(draft.get("sensitive_indicators") or []) | {"model_flagged_sensitive"})
-    g = orchestrator.create_grievance(
-        draft, contact=contact, channel="web_chat", citizen_corrected=corrected,
-        original_text=session.collected_text, conversation_trace_id=str(session.session_id), citizen=citizen, session_id=str(session.session_id), geo=geo)
+    # claim the draft in one atomic update, so a double click or a parallel retry cannot file it twice
+    mine = ChatSession.objects.filter(pk=session.pk)
+    if not mine.exclude(state__in=["filing", "submitted"]).update(state="filing"):
+        session.refresh_from_db()
+        if session.state == "submitted" and session.grievance_id:
+            return _already_filed(session)
+        raise ValueError("This complaint is already being filed. Please wait a moment.")
+    try:
+        g = orchestrator.create_grievance(
+            draft, contact=contact, channel="web_chat", citizen_corrected=corrected,
+            original_text=session.collected_text, conversation_trace_id=str(session.session_id), citizen=citizen, session_id=str(session.session_id), geo=geo)
+    except BaseException:
+        mine.update(state=session.state)  # nothing was confirmed to the citizen: let them try again
+        raise
     session.state, session.grievance = "submitted", g
+    mine.update(state="submitted", grievance=g)
     lang = g.language
     out = [_bot(session, messages.chat("submitted", lang, ref=g.reference_no))]
     if g.requires_human_review:
@@ -239,6 +253,11 @@ def confirm(session: ChatSession, edits: dict, contact: dict, citizen=None, geo:
         out.append(_bot(session, messages.chat("status_auto", lang, dept=i18n.department_name(g.department, lang), due=actions.due_text(g))))
     session.save()
     return {"session_id": str(session.session_id), "state": "submitted", "language": lang, "messages": out, "tracking": tracking_view(g)}
+
+
+def _already_filed(session: ChatSession) -> dict:
+    g = session.grievance
+    return {"session_id": str(session.session_id), "state": "submitted", "language": g.language, "messages": [], "tracking": tracking_view(g)}
 
 
 def citizen_confirm_resolution(g: Grievance) -> Grievance:

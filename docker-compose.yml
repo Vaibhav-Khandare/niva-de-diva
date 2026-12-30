@@ -23,7 +23,7 @@ services:
     env_file:
       - path: .env
         required: false
-    environment:
+    environment: &app-env
       DATABASE_URL: postgresql://nivaran:${POSTGRES_PASSWORD:-nivaran-local-only}@db:5432/nivaran
       DJANGO_DEBUG: "false"
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env (any long random string)}
@@ -34,6 +34,20 @@ services:
       NIVARAN_HTTPS: "false"
     ports:
       - "8000:8000"
+
+  # Deadline sweep every 15 minutes: early warnings, escalations and redelivery of work orders.
+  sweeper:
+    build: .
+    command: python manage.py run_sla_checks --every 15
+    depends_on:
+      web:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment: *app-env
+    healthcheck:
+      disable: true
 
 volumes:
   dbdata:

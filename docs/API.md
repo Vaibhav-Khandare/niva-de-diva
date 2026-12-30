@@ -60,6 +60,8 @@ Visitors cannot file: with `NIVARAN_ALLOW_ANONYMOUS` off (the default) these rou
 | `POST /api/grievances/<ref>/take/` | officer | Take the case yourself. |
 | `POST /api/grievances/<ref>/review/` | officer | `{decision: "ACCEPT" or "REASSIGN", department_id? (for REASSIGN), note?}`: the human-review step for a case the AI was not sure about, or one that touches a sensitive matter. Records who looked at it and when, tells the citizen "a person reviewed it" (without a name), and moves a case waiting for review to `ROUTED`. `409` on a closed case. |
 | `POST /api/grievances/<ref>/contact/` | officer | `{reason}` (at least 5 characters): show this case's real name, mobile number and e-mail once. Officers normally see them masked. Refused (403) for confidential complaints and where the citizen did not agree to be contacted; every reveal is written to the audit log with the officer and the reason; limited to `NIVARAN_THROTTLE_REVEAL` (default `60/hour`). |
+| `GET /api/grievances/<ref>/signals/` | officer | Checks for the case page: recurrence forecast, similar cases too weak to rely on, and whether an incident was grouped without a village or ward on every report. |
+| `POST /api/grievances/<ref>/unlink/` | officer | `{reason}`: the report does not belong to its incident. It is separated, audited, and gets its own work order. |
 | `POST /api/grievances/<ref>/assign/` | officer | `{department_id, assignee?, note?}`: move the case to a department. |
 | `POST /api/grievances/<ref>/status/` | officer | `{status, note?}`. There is no "rejected" status; sensitive cases cannot be set to a state that implies the AI resolved them. |
 | `POST /api/grievances/<ref>/photos/` | officer | Multipart `image`, `kind` (`BEFORE` or `AFTER`, default `AFTER`) and optional `caption`. The comparison is advice for the officer only; it never closes a complaint. |
@@ -72,6 +74,8 @@ Visitors cannot file: with `NIVARAN_ALLOW_ANONYMOUS` off (the default) these rou
 | --- | --- | --- |
 | `GET /api/stats/` | officer | Metrics for the desk: totals, open, waiting for a person, auto-handled, sensitive, overdue, likely to miss the deadline, grouped duplicates, average confidence, satisfaction, and counts by status, priority and department. |
 | `GET /api/audit-logs/` | officer | The append-only audit log. `?target=<ref>` shows one case's log (any officer who may see the case); without a target only supervisors and administrators get the whole log. `?actor=AI_SYSTEM` filters by actor. |
+| `GET /api/safety/alerts/` | supervisor | Conversations that mentioned immediate danger and that nobody has acknowledged, including ones not filed. |
+| `POST /api/safety/alerts/` | supervisor | `{session_id, note?}`: acknowledge one alert. Audited. |
 | `GET /api/sla/insights/` | officer | Open cases per department by deadline state, slowest complaint types, workload. |
 | `POST /api/sla/run/` | supervisor | Run the deadline check now (warn, escalate). Closes and rejects nothing. Officers get 403. |
 | `GET /api/hotspots/` | officer | Open complaints per taluka with weighted heat. Confidential complaints are counted separately and never placed on the map. `?category=<id>` narrows it. |

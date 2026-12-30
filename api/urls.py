@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views as v
+from . import views_core as core
 from . import views_v3 as v3
 
 urlpatterns = [
@@ -42,6 +43,9 @@ urlpatterns = [
     path("me/export/", v3.MeExport.as_view()),
     path("me/delete/", v3.MeDelete.as_view()),
     path("chat/transcribe/", v3.Transcribe.as_view()),
+    path("safety/alerts/", core.DangerAlerts.as_view()),
+    path("grievances/<str:ref>/signals/", core.CaseSignals.as_view()),
+    path("grievances/<str:ref>/unlink/", core.Unlink.as_view()),
     path("traces/", v.Traces.as_view()),
     path("traces/<str:trace_id>/", v.TraceDetail.as_view()),
 ]
