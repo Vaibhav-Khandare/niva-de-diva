@@ -77,7 +77,7 @@ def process_submission(g: Grievance, draft: dict, tracer: Tracer | None = None, 
     # 2) Policy Agent (the master gate) -------------------------------------------------------------
     with tr.span("policy_agent", agent="PolicyAgent", input={"category_id": g.category_id, "confidence": confidence,
                                                            "indicators": indicators}) as sp:
-        decision = policy.evaluate(category, confidence, indicators, draft.get("alternatives") or [], cases)
+        decision = policy.evaluate(category, confidence, indicators, draft.get("alternatives") or [], cases, urgency=g.urgency)
         sp.output(decision.as_dict())
         sp.meta(rule_source="grievance_category_master", rag_agreement=round(agreement, 3), intake_confidence=intake_conf)
 

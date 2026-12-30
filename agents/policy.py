@@ -32,7 +32,7 @@ class PolicyDecision:
 
 
 def evaluate(category: Category | None, confidence: float, indicators: list[str], alternatives: list[dict],
-             rag_cases: list[dict]) -> PolicyDecision:
+             rag_cases: list[dict], urgency: str = "MEDIUM") -> PolicyDecision:
     threshold = settings.NIVARAN["CONFIDENCE_THRESHOLD"]
     reasons: list[str] = []
     signals: list[str] = []
@@ -79,8 +79,13 @@ def evaluate(category: Category | None, confidence: float, indicators: list[str]
     if low_conf:
         reasons.append(f"confidence {confidence:.2f} is below the threshold {threshold:.2f}")
 
-    human = sensitive or (not auto_ok) or low_conf
-    if sensitive:
+    # critical risk goes to a person even where the category allows automation and confidence is high
+    critical = "CRITICAL" in {urgency, category.default_priority}
+    if critical:
+        reasons.append("critical risk (stated urgency or Category Master priority): a person decides")
+
+    human = sensitive or (not auto_ok) or low_conf or critical
+    if sensitive or critical:
         auto_ok = False
     if not human:
         reasons.append("Non-sensitive category, auto-resolution allowed, confidence above threshold")
